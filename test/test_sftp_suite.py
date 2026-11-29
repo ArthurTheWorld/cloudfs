@@ -22,6 +22,12 @@ Environment:
     CLOUDFS_EXTENSION   path to cloudfs.duckdb_extension
                         (default: build/release/extension/cloudfs/...)
     CLOUDFS_SSHD        path to sshd (default: found on PATH or /usr/sbin/sshd)
+    CLOUDFS_SFTP_PASSWORD_URL, CLOUDFS_SFTP_PASSWORD
+                        optional: sftp:// URL of a CSV file whose column x sums
+                        to 3, on a server that accepts this password.  Password
+                        logins need an sshd running as root, which this script
+                        does not start; the CI job sets one up.  Without these
+                        variables the password tests are skipped.
 
 Tests of known defects are marked expectedFailure with the issue that tracks
 them; an unexpected success fails the run, so the marker is removed with the fix.
@@ -264,6 +270,11 @@ class AuthTest(SFTPTest):
     def test_missing_secret(self):
         self.assertFails(f"SELECT * FROM read_csv('{self.url('t.csv')}')", "no secret matches", con=connect())
 
+    def test_unknown_host(self):
+        self.assertFails(
+            f"SELECT * FROM read_csv('sftp://{USER}@host-that-does-not-exist.invalid/x.csv')", "DNS resolution failed"
+        )
+
     def test_closed_port(self):
         self.assertFails(f"SELECT * FROM read_csv('sftp://{USER}@127.0.0.1:{free_port()}/x.csv')", "TCP connect failed")
 
@@ -301,6 +312,30 @@ class AuthTest(SFTPTest):
             self.assertEqual(json.loads(p.stdout.strip().splitlines()[-1]), [[3]])
         finally:
             subprocess.run(["ssh-agent", "-k"], env=env, capture_output=True)
+
+
+PASSWORD_URL = os.environ.get("CLOUDFS_SFTP_PASSWORD_URL")
+PASSWORD = os.environ.get("CLOUDFS_SFTP_PASSWORD")
+
+
+@unittest.skipUnless(PASSWORD_URL and PASSWORD, "CLOUDFS_SFTP_PASSWORD_URL / CLOUDFS_SFTP_PASSWORD not set")
+class PasswordAuthTest(unittest.TestCase):
+    """Password logins, against the root-run sshd that the CI job provides."""
+
+    def run_with(self, password):
+        con = connect()
+        con.execute(
+            f"CREATE SECRET s (TYPE sftp, PROVIDER password, PASSWORD '{password.replace(chr(39), chr(39) * 2)}')"
+        )
+        return con.execute(f"SELECT sum(x) FROM read_csv('{PASSWORD_URL}')").fetchall()
+
+    def test_password(self):
+        self.assertEqual(self.run_with(PASSWORD), [(3,)])
+
+    def test_wrong_password_is_rejected(self):
+        with self.assertRaises(duckdb.Error) as ctx:
+            self.run_with(PASSWORD + "-wrong")
+        self.assertIn("SSH auth failed", str(ctx.exception))
 
 
 class HostKeyTest(SFTPTest):

@@ -101,6 +101,14 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y openssh-server
           pip install duckdb==1.5.4
+      # Password logins need an sshd running as root; the rest of the suite
+      # starts its own unprivileged one.
+      - name: Start a password-auth sshd for the password tests
+        run: |
+          sudo bash test/sftp_password_server.sh > sftp_pw.env
+          echo "::add-mask::$(sed -n 's/^CLOUDFS_SFTP_PASSWORD=//p' sftp_pw.env)"
+          cat sftp_pw.env >> "$GITHUB_ENV"
+          rm sftp_pw.env
       - name: Run integration tests
         run: |
           export CLOUDFS_EXTENSION="$(find extension-artifact -name cloudfs.duckdb_extension | head -n 1)"
